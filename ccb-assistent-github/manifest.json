@@ -1,0 +1,27 @@
+﻿{
+  "manifest_version": 3,
+  "name": "CCB Assistent",
+  "version": "2.19.0",
+  "description": "Importa CSV ou texto, localiza alunos e preenche Lançar Lições. A revisão e o clique em Salvar são manuais.",
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "action": {
+    "default_icon": {
+      "16": "icon16.png",
+      "32": "icon32.png"
+    },
+    "default_title": "CCB Assistent"
+  },
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["https://musical.congregacao.org.br/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
