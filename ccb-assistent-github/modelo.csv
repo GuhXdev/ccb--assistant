@@ -1,7 +1,0 @@
-aluno;tipo;data;modulo;licao_de;licao_ate;fase_de;fase_ate;pagina_de;pagina_ate;clave;metodo;nota;hino;voz;escala;observacoes;autorizado_por
-NOME COMPLETO DO ALUNO 1;MTS;18/12/2026;Módulo 1;1;5;;;;;;;;;;;Revisão das lições;NOME COMPLETO DO AUTORIZANTE
-NOME COMPLETO DO ALUNO 1;MSA;18/12/2026;;;;Fase 1;Fase 1;10;12;Sol|Dó;;;;;;Estudo de escalas;NOME COMPLETO DO AUTORIZANTE
-NOME COMPLETO DO ALUNO 2;Prova;18/12/2026;;;;Fase 1;Fase 1;;;;MSA;8,50;;;;;NOME COMPLETO DO AUTORIZANTE
-NOME COMPLETO DO ALUNO 2;Método;18/12/2026;;;;;;15;18;;Nome do método;;;;;Lições do método;NOME COMPLETO DO AUTORIZANTE
-NOME COMPLETO DO ALUNO 2;Hinário;18/12/2026;;;;;;;;;;;Hino 100;Soprano;;;NOME COMPLETO DO AUTORIZANTE
-NOME COMPLETO DO ALUNO 3;Escalas;18/12/2026;;;;;;;;;;;;;Escala exemplo;;NOME COMPLETO DO AUTORIZANTE
