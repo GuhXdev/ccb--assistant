@@ -1,4 +1,4 @@
-# CCB Assistent 2.28.0
+# CCB Assistent 2.29.0
 
 Extensão Chrome que importa CSV ou texto e preenche as abas MTS, MSA, Prova, Método, Hinário e Escalas no Sistema de Administração Musical. Opções de lista recebem eventos de mouse. A revisão e o clique em **Salvar** continuam manuais.
 
