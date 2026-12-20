@@ -1,5 +1,5 @@
-﻿/*
- * CCB Assistent (v2.19)
+/*
+ * CCB Assistent (v2.28)
  * - Importa registros de CSV ou texto colado.
  * - Preenche o formulário "Lançar Lições", cadastro por cadastro.
  * - NUNCA clica em Salvar: a revisão e o envio são sempre manuais.
@@ -44,6 +44,7 @@
     ['nota', 'Nota'],
     ['hino', 'Hino'],
     ['voz', 'Voz'],
+    ['escala', 'Escala'],
     ['observacoes', 'Observações'],
     ['autorizado_por', 'Autorizante (nome completo)'],
   ];
@@ -66,8 +67,8 @@
       tab: 'MSA',
       fields: [
         { l: ['data'], col: 'data', req: true },
-        { l: ['fases'], col: 'fase_de', i: 0, req: true },
-        { l: ['fases'], col: 'fase_ate', i: 1, req: true },
+        { l: ['fases'], col: 'fase_de', i: 0, req: true, clickOption: true },
+        { l: ['fases'], col: 'fase_ate', i: 1, req: true, clickOption: true },
         { l: ['paginas'], col: 'pagina_de', i: 0, req: true },
         { l: ['paginas'], col: 'pagina_ate', i: 1, req: true },
         { l: ['licoes'], col: 'licao_de', i: 0 },
@@ -82,8 +83,8 @@
       fields: [
         { l: ['data'], col: 'data', req: true },
         { l: ['metodo'], col: 'metodo', kind: 'radio', req: true },
-        { l: ['fases'], col: 'fase_de', i: 0, req: true },
-        { l: ['fases'], col: 'fase_ate', i: 1, req: true },
+        { l: ['fases'], col: 'fase_de', i: 0, req: true, clickOption: true },
+        { l: ['fases'], col: 'fase_ate', i: 1, req: true, clickOption: true },
         { l: ['nota'], col: 'nota', req: true },
         { l: ['observacoes'], col: 'observacoes' },
         AUTF,
@@ -93,7 +94,7 @@
       tab: 'Método',
       fields: [
         { l: ['data'], col: 'data', req: true },
-        { l: ['metodo'], col: 'metodo', req: true },
+        { l: ['metodo'], col: 'metodo', req: true, clickOption: true },
         { l: ['paginas'], col: 'pagina_de', i: 0 },
         { l: ['paginas'], col: 'pagina_ate', i: 1 },
         { l: ['licoes'], col: 'licao_de', i: 0 },
@@ -111,7 +112,22 @@
         { l: ['observacoes'], col: 'observacoes' },
         AUTF,
       ],
+      addHymn: true,
     },
+    escalas: {
+      tab: 'Escalas',
+      fields: [
+        { l: ['data'], col: 'data', req: true },
+        { l: ['escala'], col: 'escala', clickOption: true, exactScaleName: true },
+        { l: ['observacoes'], col: 'observacoes' },
+        AUTF,
+      ],
+    },
+  };
+  const typeKey = (value) => {
+    const key = norm(value);
+    if (key === 'escala') return 'escalas';
+    return key;
   };
   /* -------------------------------------------------------------------- CSV */
   function decodeBuffer(buf) {
@@ -143,10 +159,34 @@
     if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
     const clean = rows.filter((r) => r.some((c) => c.trim() !== ''));
     if (clean.length < 2) return [];
-    const head = clean[0].map((h) => norm(h).replace(/\s+/g, '_'));
+    const aliases = {
+      nome: 'aluno', aluno: 'aluno',
+      modulo: 'modulo', licao: 'licao', licoes: 'licao',
+      pagina: 'pagina', paginas: 'pagina', fase: 'fase', fases: 'fase',
+      escala: 'escala', escalas: 'escala',
+      autorizante: 'autorizado_por', autorizado: 'autorizado_por',
+      autorizante_nome_completo: 'autorizado_por', autorizado_por_nome_completo: 'autorizado_por',
+      observacao: 'observacoes', obs: 'observacoes',
+    };
+    const head = clean[0].map((h) => {
+      const key = norm(h).replace(/[()]/g, '').replace(/\s+/g, '_');
+      const range = key.match(/^(licao|pagina|fase)_(de|ate|inicial|final)$/);
+      if (range) return `${range[1]}_${['de', 'inicial'].includes(range[2]) ? 'de' : 'ate'}`;
+      return aliases[key] || key;
+    });
     return clean.slice(1).map((r, i) => {
       const o = { _id: i + 1, _status: 'pendente' };
       head.forEach((h, j) => { o[h] = (r[j] ?? '').trim(); });
+      for (const key of ['licao', 'pagina', 'fase']) {
+        if (o[key]) {
+          const [from, to] = parseRange(o[key]);
+          o[`${key}_de`] ||= from;
+          o[`${key}_ate`] ||= to;
+          delete o[key];
+        }
+      }
+      if (!String(o.tipo || '').trim()) o.tipo = inferTipo(o);
+      else o.tipo = tipoLabel(o.tipo);
       return o;
     });
   }
@@ -154,10 +194,10 @@
   // Lista de problemas de uma linha (vazia = ok).
   function validateRow(r) {
     const p = [];
-    const spec = SPEC[norm(r.tipo)];
+    const spec = SPEC[typeKey(r.tipo)];
     if (!String(r.aluno || '').trim()) p.push('aluno: obrigatório');
     if (!spec) {
-      p.push(`tipo: "${r.tipo || 'vazio'}" inválido (use MTS, MSA, Prova, Método ou Hinário)`);
+      p.push(`tipo: "${r.tipo || 'vazio'}" inválido (use MTS, MSA, Prova, Método, Hinário ou Escalas)`);
       return p;
     }
     spec.fields.forEach((f) => {
@@ -172,8 +212,13 @@
   /* --------------------------------------------------- Texto simples (colar) */
   const KEYMAP = {
     nome: 'aluno', aluno: 'aluno', tipo: 'tipo', data: 'data', modulo: 'modulo',
-    licao: 'licao', licoes: 'licao', pagina: 'pagina', paginas: 'pagina', fase: 'fase', fases: 'fase',
-    metodo: 'metodo', nota: 'nota', hino: 'hino', voz: 'voz', clave: 'clave',
+    'licao de': 'licao_de', 'licao ate': 'licao_ate', 'licao inicial': 'licao_de', 'licao final': 'licao_ate',
+    licao: 'licao', licoes: 'licao',
+    'pagina de': 'pagina_de', 'pagina ate': 'pagina_ate', 'pagina inicial': 'pagina_de', 'pagina final': 'pagina_ate',
+    pagina: 'pagina', paginas: 'pagina',
+    'fase de': 'fase_de', 'fase ate': 'fase_ate', 'fase inicial': 'fase_de', 'fase final': 'fase_ate',
+    fase: 'fase', fases: 'fase',
+    metodo: 'metodo', nota: 'nota', hino: 'hino', voz: 'voz', escala: 'escala', escalas: 'escala', clave: 'clave',
     obs: 'observacoes', observacao: 'observacoes', observacoes: 'observacoes',
     'autorizado por': 'autorizado_por', autorizado: 'autorizado_por', autorizante: 'autorizado_por',
   };
@@ -189,6 +234,13 @@
     };
     const m = s.match(/^(.+?)\s+(?:a|até|ate|e|ao)\s+(.+)$/i) || s.match(/^(.+?)\s*[-–]\s*(.+)$/);
     return m ? [num(m[1]), num(m[2])] : [num(s), num(s)];
+  }
+
+  function splitVoiceOptions(value) {
+    return [...new Set(String(value || '')
+      .split(/\s*(?:[|/,;]|\be\b)\s*|\s+/i)
+      .map((voice) => voice.trim())
+      .filter(Boolean))];
   }
 
   // Cada cadastro começa em "Nome ..." (ou fica separado por linha em branco).
@@ -227,12 +279,15 @@
     return nw.length > 0 && nw.every((w) => words.has(w));
   }
 
-  const tipoLabel = (v) => (SPEC[norm(v)] ? SPEC[norm(v)].tab : String(v || '').trim());
+  const tipoLabel = (v) => (SPEC[typeKey(v)] ? SPEC[typeKey(v)].tab : String(v || '').trim());
 
   function inferTipo(r) {
     if (String(r.nota || '').trim()) return 'Prova';
     if (String(r.hino || '').trim() || String(r.voz || '').trim()) return 'Hinário';
+    if (String(r.escala || r.escalas || '').trim()) return 'Escalas';
     if (String(r.modulo || '').trim()) return 'MTS';
+    if (String(r.metodo || '').trim() && String(r.fase_de || r.fase || '').trim()) return 'Prova';
+    if (String(r.metodo || '').trim() && (String(r.pagina_de || r.pagina || '').trim() || String(r.licao_de || r.licao || '').trim())) return 'Método';
     if (String(r.fase_de || r.fase || '').trim() || String(r.pagina_de || r.pagina || '').trim() || String(r.clave || '').trim()) return 'MSA';
     if (String(r.metodo || '').trim()) return 'Método';
     if (String(r.licao_de || r.licao || '').trim() || String(r.observacoes || '').trim()) return 'MTS';
@@ -245,18 +300,25 @@
     r.aluno = b.aluno || '';
     r.tipo = b.tipo
       ? tipoLabel(b.tipo)
-      : def && def.tipo && SPEC[def.tipo]
-        ? SPEC[def.tipo].tab
-        : inferTipo({ ...b, licao_de: b.licao, fase_de: b.fase, pagina_de: b.pagina });
+      : def && def.tipo && SPEC[typeKey(def.tipo)]
+        ? SPEC[typeKey(def.tipo)].tab
+        : inferTipo({ ...b, licao_de: b.licao_de || b.licao, fase_de: b.fase_de || b.fase, pagina_de: b.pagina_de || b.pagina });
     r.data = b.data || today();
     r.modulo = b.modulo || '';
     [r.licao_de, r.licao_ate] = parseRange(b.licao);
     [r.pagina_de, r.pagina_ate] = parseRange(b.pagina);
     [r.fase_de, r.fase_ate] = parseRange(b.fase);
+    r.licao_de = b.licao_de || r.licao_de;
+    r.licao_ate = b.licao_ate || r.licao_ate;
+    r.pagina_de = b.pagina_de || r.pagina_de;
+    r.pagina_ate = b.pagina_ate || r.pagina_ate;
+    r.fase_de = b.fase_de || r.fase_de;
+    r.fase_ate = b.fase_ate || r.fase_ate;
     r.metodo = b.metodo || '';
     r.nota = b.nota || '';
     r.hino = b.hino || '';
     r.voz = b.voz || '';
+    r.escala = b.escala || b.escalas || '';
     const CL = { sol: 'Sol', do: 'Dó', fa: 'Fá' };
     r.clave = norm(b.clave || '').split(/[^a-z]+/).map((t) => CL[t]).filter(Boolean).join('|');
     r.observacoes = b.observacoes || '';
@@ -312,9 +374,67 @@
   }
 
   // A comparação ignora maiúsculas, acentos e diferenças de pontuação.
-  function setSelect(el, wanted, exact) {
+  function mouseClick(el) {
+    if (!el || typeof el.dispatchEvent !== 'function') return;
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1 }));
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 0 }));
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 0, detail: 1 }));
+  }
+
+  function chooseSelectOptions(el, selected, clickOption = false) {
+    mouseClick(el);
+    selected.forEach((option) => {
+      mouseClick(option);
+      if (clickOption) option.click();
+    });
+    if (el.multiple) {
+      const wanted = new Set(selected);
+      [...el.options].forEach((option) => { option.selected = wanted.has(option); });
+    } else {
+      el.value = selected[0].value;
+      [...el.options].forEach((option) => { option.selected = option === selected[0]; });
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return selected.every((option) => option.selected);
+  }
+
+  function setSelect(el, wanted, exact, clickOption = false, scalePrefix = false) {
     const w = norm(wanted);
     const opts = [...el.options];
+    if (scalePrefix) {
+      const normalizeScale = (value) => String(value ?? '')
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+        .replace(/[♭]/g, 'b').replace(/[♯]/g, '#')
+        .replace(/\b(bemol)\b/g, 'b').replace(/\b(sustenido)\b/g, '#')
+        .replace(/\s+/g, ' ').trim();
+      const prefix = normalizeScale(wanted);
+      const matches = opts.filter((option) => {
+        if (!option.value) return false;
+        let label = normalizeScale(option.textContent || option.value);
+        label = label.replace(/\b(do|re|mi|fa|sol|la|si)\s+b\b/g, '$1b')
+          .replace(/\b(do|re|mi|fa|sol|la|si)\s+#/g, '$1#');
+        if (label === prefix) return true;
+        if (!prefix || !label.startsWith(prefix)) return false;
+        const next = label[prefix.length] || '';
+        if (/^(do|re|mi|fa|sol|la|si)$/.test(prefix) && (next === '#' || next === 'b')) return false;
+        return !/[a-z0-9]$/.test(prefix) || !/[a-z0-9]/.test(next);
+      });
+      if (matches.length !== 1) return false;
+      return chooseSelectOptions(el, [matches[0]], clickOption);
+    }
+    if (el.multiple) {
+      const requested = String(wanted).split(/[|;,]+/).map((x) => x.trim()).filter(Boolean);
+      const canonical = (s) => norm(s).replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
+      const selected = requested.map((value) => {
+        const target = canonical(value);
+        const matches = opts.filter((o) => o.value !== '' &&
+          (norm(o.textContent) === norm(value) || norm(o.value) === norm(value) || canonical(o.textContent) === target));
+        return matches.length === 1 ? matches[0] : null;
+      });
+      if (selected.some((o) => !o)) return false;
+      return chooseSelectOptions(el, selected, clickOption);
+    }
     let opt = opts.find((o) => norm(o.textContent) === w || norm(o.value) === w);
     if (!opt) {
       const canonical = (s) => norm(s).replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
@@ -336,10 +456,7 @@
       if (tok.length === 1) opt = tok[0];
     }
     if (!opt) return false;
-    el.value = opt.value;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
+    return chooseSelectOptions(el, [opt], clickOption);
   }
 
   function setAuthorizerByName(select, value) {
@@ -370,13 +487,24 @@
     };
     const findSearch = () => {
       const selectors = [
-        '.select2-container--open input',
-        '.select2-drop-active input',
-        '.select2-dropdown input',
-        '.select2-search input',
         '.select2-search__field',
         '.select2-input',
       ].join(', ');
+      const scopedSearch = containers.flatMap((container) => [...container.querySelectorAll(selectors)])
+        .find(isVisible);
+      if (scopedSearch) return scopedSearch;
+      const controlledIds = String(trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-owns') || '')
+        .split(/\s+/).filter(Boolean);
+      const controlledSearch = controlledIds.flatMap((id) => {
+        const node = document.getElementById(id);
+        const parent = node && (node.closest('.select2-dropdown, .select2-drop, .select2-container') || node.parentElement);
+        return parent ? [...parent.querySelectorAll(selectors)] : [];
+      }).find(isVisible);
+      if (controlledSearch) return controlledSearch;
+      const openContainers = [...document.querySelectorAll('.select2-container--open, .select2-drop-active, .select2-dropdown')]
+        .filter(isVisible);
+      const openSearch = openContainers.flatMap((container) => [...container.querySelectorAll(selectors)]).find(isVisible);
+      if (openSearch) return openSearch;
       const search = [...document.querySelectorAll(selectors)].find(isVisible);
       if (search) return search;
       const active = document.activeElement;
@@ -470,6 +598,81 @@
       : { ok: false, reason: 'a opção foi clicada, mas o campo não confirmou o nome selecionado' };
   }
 
+  async function selectScaleByName(select, value) {
+    const normalize = (text) => String(text ?? '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      .replace(/[♭]/g, 'b').replace(/[♯]/g, '#')
+      .replace(/\bbemol\b/g, 'b').replace(/\bsustenido\b/g, '#')
+      .replace(/\b(do|re|mi|fa|sol|la|si)\s+b\b/g, '$1b')
+      .replace(/\b(do|re|mi|fa|sol|la|si)\s+#/g, '$1#')
+      .replace(/\s+/g, ' ').trim();
+    const sameName = (label, name) => normalize(label) === normalize(name);
+    const names = String(value).split(/[|;,]+/).map((part) => part.trim()).filter(Boolean);
+    if (!names.length) return { ok: false, reason: 'informe o nome completo da escala' };
+    const containers = [select.nextElementSibling, select.parentElement, select.closest('.form-group')].filter(Boolean);
+    const trigger = containers.map((el) => el.querySelector('.select2-selection, .select2-choice')).find(Boolean);
+    if (!trigger) return { ok: false, reason: 'controle de seleção das escalas não localizado' };
+    const isVisible = (el) => {
+      const style = getComputedStyle(el);
+      return style.display !== 'none' && style.visibility !== 'hidden' && el.getClientRects().length > 0;
+    };
+    const getResults = () => [...document.querySelectorAll(
+      '.select2-results__option, .select2-result-selectable, [role="option"]'
+    )].filter((item) => isVisible(item) && item.textContent.trim() && !item.matches('[aria-disabled="true"]'));
+    const closeDropdown = () => {
+      const active = document.activeElement;
+      if (active && active.matches('input')) {
+        active.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+        active.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+      }
+      if (getResults().length) mouseClick(trigger);
+    };
+    const click = (el) => {
+      el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1 }));
+      el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1 }));
+      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window, button: 0, buttons: 0 }));
+      el.click();
+    };
+    for (const name of names) {
+      let results = getResults();
+      if (!results.length) {
+        trigger.focus();
+        mouseClick(trigger);
+        for (let i = 0; i < 10 && !results.length; i++) {
+          await sleep(100);
+          results = getResults();
+        }
+        if (!results.length) {
+          trigger.click();
+          for (let i = 0; i < 10 && !results.length; i++) {
+            await sleep(100);
+            results = getResults();
+          }
+        }
+      }
+      const matching = results.filter((item) => sameName(item.textContent, name));
+      if (matching.length !== 1) {
+        closeDropdown();
+        return { ok: false, reason: matching.length
+          ? `o nome "${name}" combina com ${matching.length} opções`
+          : `a escala "${name}" não foi encontrada; use o nome completo igual ao da lista` };
+      }
+      const chosen = matching[0];
+      click(chosen);
+      await sleep(180);
+      const selected = [...select.options].some((option) => option.selected && sameName(option.textContent || option.value, name));
+      const selectedText = containers.flatMap((container) =>
+        [...container.querySelectorAll('.select2-selection__choice, .select2-search-choice, .select2-chosen')]
+      ).some((item) => sameName(item.textContent, name));
+      if (!selected && !selectedText) {
+        closeDropdown();
+        return { ok: false, reason: `a opção "${chosen.textContent.trim()}" foi clicada, mas não ficou selecionada` };
+      }
+      closeDropdown();
+    }
+    return { ok: true };
+  }
+
   // Devolve null se deu certo, ou o motivo da falha.
   async function applyValue(ctls, f, value) {
     if (f.kind === 'check') {
@@ -496,7 +699,16 @@
     const el = ctls[f.i || 0];
     if (!el) return 'campo não encontrado no formulário';
     if (el.tagName === 'SELECT') {
-      if (!setSelect(el, value, f.exact)) {
+      if (f.exactScaleName) {
+        const result = await selectScaleByName(el, value);
+        if (!result.ok) {
+          mark(el, 'pl-warn');
+          return result.reason;
+        }
+        mark(el, 'pl-ok');
+        return null;
+      }
+      if (!setSelect(el, value, f.exact, f.clickOption)) {
         if (f.col === 'autorizado_por') {
           if (setAuthorizerByName(el, value)) {
             mark(el, 'pl-ok');
@@ -522,10 +734,46 @@
     return null;
   }
 
+  const hymnAdds = new WeakMap();
+  async function addHymn(pane, row) {
+    const hino = findControls(pane, ['hino'])[0];
+    if (!hino || !hino.value.trim()) return 'hino: campo não encontrado ou vazio';
+    const key = `${row._id ?? ''}|${norm(row.hino)}|${norm(row.voz)}`;
+    let added = hymnAdds.get(pane);
+    if (!added) { added = new Set(); hymnAdds.set(pane, added); }
+    if (added.has(key)) return null;
+
+    let group = hino.parentElement;
+    let plus = null;
+    for (let i = 0; i < 5 && group && group !== pane && !plus; i++, group = group.parentElement) {
+      plus = [...group.querySelectorAll('button, input[type="button"], a')]
+        .find((el) => el.textContent.trim() === '+' || el.value?.trim() === '+' ||
+          norm(el.getAttribute('aria-label') || el.title || el.getAttribute('data-original-title')).includes('adicionar hino') ||
+          Boolean(el.querySelector('.fa-plus, .glyphicon-plus, [class*="plus"]')));
+    }
+    if (!plus) {
+      const candidates = [...pane.querySelectorAll('button, input[type="button"], a')]
+        .filter((el) => el.textContent.trim() === '+' || el.value?.trim() === '+' ||
+          Boolean(el.querySelector('.fa-plus, .glyphicon-plus, [class*="plus"]')));
+      if (candidates.length === 1) plus = candidates[0];
+    }
+    if (!plus) return 'hino: botão + para adicionar não encontrado';
+
+    added.add(key);
+    if (plus.tagName === 'BUTTON') plus.type = 'button';
+    if (plus.tagName === 'INPUT') plus.type = 'button';
+    if (plus.tagName === 'A') {
+      plus.addEventListener('click', (event) => event.preventDefault(), { capture: true, once: true });
+    }
+    plus.click();
+    await sleep(250);
+    return null;
+  }
+
   async function fillModal(modal, row) {
-    const spec = SPEC[norm(row.tipo)];
+    const spec = SPEC[typeKey(row.tipo)];
     if (!spec) {
-      return { ok: false, msg: `Tipo "${row.tipo}" não suportado. Use MTS, MSA, Prova, Método ou Hinário.` };
+      return { ok: false, msg: `Tipo "${row.tipo}" não suportado. Use MTS, MSA, Prova, Método, Hinário ou Escalas.` };
     }
     modal.querySelectorAll('.pl-ok, .pl-warn').forEach((e) => e.classList.remove('pl-ok', 'pl-warn'));
 
@@ -546,6 +794,7 @@
     const done = [];
     const problems = [];
     for (const f of spec.fields) {
+      if (spec.addHymn && ['hino', 'voz'].includes(f.col)) continue;
       const value = (row[f.col] ?? '').trim();
       if (!value) {
         if (f.req) problems.push(`${f.col}: vazio na planilha, preencha manualmente`);
@@ -560,6 +809,33 @@
       const err = await applyValue(findControls(pane, f.l), f, value);
       if (err) problems.push(`${f.col}: ${err}`);
       else done.push(f.col);
+    }
+    if (spec.addHymn) {
+      const hinoField = spec.fields.find((f) => f.col === 'hino');
+      const vozField = spec.fields.find((f) => f.col === 'voz');
+      const voices = splitVoiceOptions(row.voz);
+      const repeatVoices = voices.length ? voices : [''];
+      let addedCount = 0;
+      for (let i = 0; i < repeatVoices.length; i++) {
+        const voice = repeatVoices[i];
+        const hinoError = await applyValue(findControls(pane, hinoField.l), hinoField, row.hino || '');
+        if (hinoError) {
+          problems.push(`hino: ${hinoError}`);
+          break;
+        }
+        if (voice) {
+          const vozError = await applyValue(findControls(pane, vozField.l), vozField, voice);
+          if (vozError) {
+            problems.push(`voz (${voice}): ${vozError}`);
+            continue;
+          }
+        }
+        const hymnRow = { ...row, _id: `${row._id ?? ''}:hino:${i}`, voz: voice };
+        const addError = await addHymn(pane, hymnRow);
+        if (addError) problems.push(addError);
+        else addedCount++;
+      }
+      if (addedCount) done.push(addedCount > 1 ? `${addedCount} hinos/vozes adicionados` : 'hino adicionado');
     }
     return { ok: true, done, problems };
   }
@@ -728,7 +1004,7 @@
         ['fase_de', 'Fase inicial'], ['fase_ate', 'Fase final'],
         ['pagina_de', 'Página inicial'], ['pagina_ate', 'Página final'],
         ['clave', 'Clave'], ['metodo', 'Método'], ['nota', 'Nota'], ['hino', 'Hino'],
-        ['voz', 'Voz'], ['observacoes', 'Observações'], ['autorizado_por', 'Autorizante'],
+        ['voz', 'Voz'], ['escala', 'Escala'], ['observacoes', 'Observações'], ['autorizado_por', 'Autorizante'],
       ];
       const mentioned = fields.filter(([key]) =>
         new RegExp(`(^|[^a-z0-9_])${key}([^a-z0-9_]|$)`, 'i').test(normalized)
@@ -1158,7 +1434,7 @@
       } else {
         say(
           `${res.done.length} campo(s) preenchido(s) ✔\nConfira tudo e clique em Salvar você mesmo. Depois use o botão 2.` +
-            (norm(r.tipo) === 'hinario' ? '\nNo Hinário, o botão + não é clicado.' : ''),
+            (norm(r.tipo) === 'hinario' ? '\nNo Hinário, o botão + foi acionado; confira o hino na lista antes de salvar.' : ''),
           'okmsg'
         );
       }
@@ -1306,8 +1582,9 @@
     $('#processPaste').onclick = processPastedText;
     refreshPasteButtons();
 
-    store.get().then(async (r) => {
+    (async () => {
       try {
+        const r = await store.get();
         rows = Array.isArray(r) ? r : [];
         const pendingSave = await store.getSavePending();
         if (pendingSave != null) {
@@ -1330,7 +1607,7 @@
         await store.setAutoRun(false);
         say(`ERRO — não consegui iniciar a fila: ${e.message}`, 'err');
       }
-    });
+    })();
     setInterval(refresh, 700);
   }
 
@@ -1338,5 +1615,6 @@
   if (document.body) buildPanel();
   else document.addEventListener('DOMContentLoaded', buildPanel);
 })();
+
 
 
