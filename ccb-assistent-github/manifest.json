@@ -1,7 +1,7 @@
 {
     "manifest_version":  3,
     "name":  "CCB Assistent",
-    "version":  "2.28.0",
+    "version":  "2.29.0",
     "description":  "Preenche fichas de lições com dados de CSV ou texto para MTS, MSA, Prova, Método, Hinário e Escalas.",
     "icons":  {
                   "16":  "icon16.png",

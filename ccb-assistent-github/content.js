@@ -269,14 +269,17 @@
     return blocks;
   }
 
-  // Nome parcial vale se todas as palavras aparecerem no nome do modal (ex.: "joao silva").
+  // Aceita nome incompleto por palavras completas ou prefixos (ex.: "joao sil" ou "abner").
   function nameMatch(text, name) {
     const n = norm(name);
-    if (!n) return false;
-    if (text.includes(n)) return true;
-    const words = new Set(text.split(' '));
-    const nw = n.split(' ').filter((w) => w.length > 1);
-    return nw.length > 0 && nw.every((w) => words.has(w));
+    const t = norm(text);
+    if (!n || !t) return false;
+    if (t === n || t.includes(n) || n.includes(t)) return true;
+    const textWords = t.split(' ').filter((w) => w.length > 1);
+    const nameWords = n.split(' ').filter((w) => w.length > 1);
+    return nameWords.length > 0 && nameWords.every((wanted) =>
+      textWords.some((actual) => actual.startsWith(wanted) || wanted.startsWith(actual))
+    );
   }
 
   const tipoLabel = (v) => (SPEC[typeKey(v)] ? SPEC[typeKey(v)].tab : String(v || '').trim());
@@ -937,6 +940,9 @@
         .f>label{font-size:12px;font-weight:600}
         input[type=text],input:not([type]),select,textarea{width:100%;padding:5px 6px;border:1px solid #b9c4d0;
           border-radius:4px;font-size:13px}
+        #studentChoice{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid #e8c870;
+          border-radius:4px;background:#fff6dc}
+        #studentChoice label{font-size:12px;font-weight:600;color:#7a5200}
         label.chk{display:inline-flex;gap:4px;align-items:center;font-weight:400;margin-right:10px;font-size:13px}
       </style>
       <div class="box" id="box">
@@ -955,6 +961,11 @@
               <button class="b" id="next" title="Próximo cadastro">›</button>
             </div>
             <button class="b main" id="autoStart">Iniciar sequência automática</button>
+            <div id="studentChoice" hidden>
+              <label for="studentChoiceSelect">Foram encontrados nomes parecidos. Escolha o aluno correto:</label>
+              <select id="studentChoiceSelect"></select>
+              <button class="b main" id="studentChoiceConfirm">Usar este aluno e continuar</button>
+            </div>
             <div class="muted">A sequência seleciona o aluno e preenche a ficha. Você confere e clica em Salvar; depois disso, ela segue para o próximo cadastro.</div>
             <button class="b" id="autoStop" hidden>Parar sequência</button>
             <button class="b main" id="fill" disabled>Repreencher (sem salvar)</button>
@@ -1086,6 +1097,7 @@
     let autoSaveAt = 0;
     let autoAdvanceBusy = false;
     let autoRunId = 0;
+    let pendingStudentChoice = null;
 
     async function fillAutomatically(modal, row) {
       let applied = autoApplied.get(modal);
@@ -1178,26 +1190,54 @@
       });
     }
 
-    async function openStudentAutomatically(row) {
-      if (autoAdvanceBusy) return;
-      const runId = ++autoRunId;
-      autoAdvanceBusy = true;
-      autoState = 'opening';
-      try {
-        const search = await ensureStudentList();
-        if (runId !== autoRunId || autoState !== 'opening') return;
+    function studentRowName(tr) {
+      const cell = tr && tr.cells && tr.cells.length > 1 ? tr.cells[1] : tr && tr.querySelector('td');
+      return norm(cell ? cell.textContent : '').replace(/\s*\(compartilhado\)$/, '');
+    }
 
+    function partialStudentRows(name) {
+      return [...document.querySelectorAll('table tbody tr')].filter((tr) => nameMatch(studentRowName(tr), name));
+    }
+
+    function showStudentChoice(row, runId, matches) {
+      pendingStudentChoice = { row, runId, matches };
+      const select = $('#studentChoiceSelect');
+      select.replaceChildren();
+      matches.forEach((tr, i) => {
+        const option = document.createElement('option');
+        option.value = String(i);
+        option.textContent = studentRowName(tr);
+        select.appendChild(option);
+      });
+      $('#studentChoice').hidden = false;
+      autoState = 'choosing';
+      say(
+        `Nome parcial "${row.aluno}" encontrou ${matches.length} alunos parecidos.\n` +
+          'Escolha o aluno correto no painel. Depois a extensão continuará preenchendo sozinho.',
+        'warn'
+      );
+      refresh();
+    }
+
+    async function openChosenStudent() {
+      if (!pendingStudentChoice) return;
+      const choice = pendingStudentChoice;
+      const index = Number($('#studentChoiceSelect').value);
+      const tr = choice.matches[index];
+      if (!tr) return;
+
+      pendingStudentChoice = null;
+      $('#studentChoice').hidden = true;
+      await openSelectedStudent(choice.row, choice.runId, tr);
+    }
+
+    async function openSelectedStudent(row, runId, tr) {
+      if (runId !== autoRunId || autoState !== 'opening') return;
+      autoAdvanceBusy = true;
+      try {
         const checks = [...document.querySelectorAll('table tbody input[type="checkbox"]')];
         checks.forEach((check) => { if (check.checked) check.click(); });
-        setNative(search, row.aluno);
-        await sleep(500);
-        if (runId !== autoRunId || autoState !== 'opening') return;
-
-        const matches = exactStudentRows(row.aluno);
-        if (matches.length !== 1) {
-          throw new Error(matches.length ? 'há mais de um aluno com esse nome na lista' : 'aluno não encontrado na lista');
-        }
-        const check = matches[0].querySelector('input[type="checkbox"]');
+        const check = tr.querySelector('input[type="checkbox"]');
         if (!check) throw new Error('caixa de seleção do aluno não encontrada');
         if (!check.checked) check.click();
 
@@ -1219,6 +1259,41 @@
         curId = row._id;
         refresh();
         await fillAutomatically(modal, row);
+      } catch (e) {
+        autoState = 'idle';
+        await store.setAutoRun(false);
+        say(`ERRO — sequência pausada: ${e.message}`, 'err');
+      } finally {
+        autoAdvanceBusy = false;
+        refresh();
+      }
+    }
+
+    async function openStudentAutomatically(row) {
+      if (autoAdvanceBusy) return;
+      const runId = ++autoRunId;
+      autoAdvanceBusy = true;
+      autoState = 'opening';
+      try {
+        const search = await ensureStudentList();
+        if (runId !== autoRunId || autoState !== 'opening') return;
+
+        const checks = [...document.querySelectorAll('table tbody input[type="checkbox"]')];
+        checks.forEach((check) => { if (check.checked) check.click(); });
+        setNative(search, row.aluno);
+        await sleep(500);
+        if (runId !== autoRunId || autoState !== 'opening') return;
+
+        let matches = exactStudentRows(row.aluno);
+        if (matches.length === 0) matches = partialStudentRows(row.aluno);
+        if (matches.length === 0) {
+          throw new Error('aluno não encontrado na lista. Confira se o nome informado é parcial o bastante');
+        }
+        if (matches.length > 1) {
+          showStudentChoice(row, runId, matches);
+          return;
+        }
+        await openSelectedStudent(row, runId, matches[0]);
       } catch (e) {
         autoState = 'idle';
         store.setAutoRun(false);
@@ -1328,7 +1403,7 @@
       }
       const modal = openModal();
       if (modal) {
-        if (norm(first.aluno) !== studentName(modal)) {
+        if (!nameMatch(studentName(modal), first.aluno)) {
           return say('Feche o formulário aberto para a extensão localizar o aluno da primeira linha.', 'warn');
         }
       }
@@ -1365,7 +1440,7 @@
           `${r.aluno}\n${r.tipo} · ${r.data}${STATUS[r._status] || ''}\n` +
           `Item ${idx + 1} de ${list.length} ${modal ? 'deste aluno' : 'na fila'}` +
           (modal ? '' : '\nAbra "Adicionar Lições" deste aluno.') +
-          (modal && norm(r.aluno) !== studentName(modal)
+          (modal && !nameMatch(studentName(modal), r.aluno)
             ? '\n⚠ Nome parcial na planilha: confira se o aluno aberto é o mesmo.'
             : '');
       }
@@ -1377,7 +1452,7 @@
       $('#next').disabled = idx < 0 || idx >= list.length - 1 || autoState !== 'idle';
       $('#autoStart').hidden = autoState !== 'idle';
       $('#autoStop').hidden = autoState === 'idle';
-      if (autoState === 'reviewing' && modal && r && r._status === 'pendente' && norm(r.aluno) === studentName(modal)) {
+      if (autoState === 'reviewing' && modal && r && r._status === 'pendente' && nameMatch(studentName(modal), r.aluno)) {
         fillAutomatically(modal, r);
       }
       watchAutomaticSequence();
@@ -1397,9 +1472,17 @@
       autoRunId++;
       autoState = 'idle';
       autoSaveAt = 0;
+      pendingStudentChoice = null;
+      $('#studentChoice').hidden = true;
       store.setAutoRun(false);
       refresh();
       say('Sequência pausada. O formulário atual continua aberto para sua revisão.', 'info');
+    };
+    $('#studentChoiceConfirm').onclick = async () => {
+      if (!pendingStudentChoice) return;
+      autoState = 'opening';
+      await store.setAutoRun(true);
+      await openChosenStudent();
     };
 
     document.addEventListener('click', (e) => {
@@ -1615,6 +1698,5 @@
   if (document.body) buildPanel();
   else document.addEventListener('DOMContentLoaded', buildPanel);
 })();
-
 
 
